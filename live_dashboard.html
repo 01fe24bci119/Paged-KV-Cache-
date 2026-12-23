@@ -1,0 +1,2225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paged KV-Cache Memory Allocator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --subtle: #f8f9fa;
+      --ink: #111827;
+      --ink-2: #374151;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --paged: #0f766e;
+      --paged-bg: #f0fdfa;
+      --trad: #b91c1c;
+      --trad-bg: #fef2f2;
+      --accent: #1e40af;
+      --sans: "IBM Plex Sans", "Segoe UI Variable", "Segoe UI", "Cantarell", "Noto Sans", system-ui, sans-serif;
+      --serif: "IBM Plex Serif", "Georgia", "Liberation Serif", serif;
+      --mono: "IBM Plex Mono", "Cascadia Mono", "Noto Sans Mono", ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top Header */
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 18px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 16px;
+      max-width: 1380px;
+      margin: 0 auto;
+    }
+    header h1 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.5rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .subtitle {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .env-status {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #9ca3af;
+      display: inline-block;
+    }
+    .dot.cuda { background: var(--paged); }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 32px 48px;
+    }
+
+    /* Clean Underline Navigation */
+    .nav-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .tabs { display: flex; gap: 24px; }
+    .tab-btn {
+      background: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 12px 2px;
+      font-family: var(--sans);
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 0.12s ease;
+    }
+    .tab-btn:hover { color: var(--ink); }
+    .tab-btn.active {
+      color: var(--ink);
+      font-weight: 600;
+      border-bottom-color: var(--ink);
+    }
+
+    .view-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--subtle);
+    }
+    .seg-btn {
+      background: transparent;
+      border: none;
+      padding: 5px 12px;
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+    .seg-btn.active {
+      background: var(--bg);
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* Unified Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 16px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 22px;
+    }
+    .tool-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tool-label {
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    select, input[type="number"] {
+      padding: 5px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    .btn {
+      padding: 6px 12px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .btn:hover { background: #f3f4f6; }
+    .btn-primary {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+    }
+    .btn-primary:hover { background: #1f2937; }
+    .scrubber {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 240px;
+    }
+    .scrubber input[type="range"] {
+      flex: 1;
+      accent-color: var(--ink);
+      cursor: pointer;
+    }
+    .mono-num {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.82rem;
+    }
+
+    /* Section Headings */
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .sec-head h2 {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .sec-head .hint {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    /* Intuitive 1D Memory Ruler Section */
+    .ruler-block {
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+    }
+    .ruler-row {
+      margin-bottom: 18px;
+    }
+    .ruler-row:last-child { margin-bottom: 4px; }
+    .ruler-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+    .method-title {
+      font-weight: 600;
+      font-size: 0.92rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tag-line {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .metrics-inline {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.8rem;
+      color: var(--ink-2);
+    }
+    .metrics-inline b { color: var(--ink); font-weight: 600; }
+    canvas.ruler-canvas {
+      width: 100%;
+      height: 34px;
+      display: block;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: #f3f4f6;
+    }
+    .ruler-caption {
+      margin-top: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .warn-text { color: var(--trad); font-weight: 500; }
+    .ok-text { color: var(--paged); font-weight: 500; }
+
+    /* Legend strip */
+    .legend {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .box-sw {
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      display: inline-block;
+      border: 1px solid rgba(0,0,0,0.12);
+    }
+    .box-sw.hatch {
+      background: repeating-linear-gradient(-45deg, #e5e7eb, #e5e7eb 3px, #cbd5e1 3px, #cbd5e1 6px);
+    }
+
+    /* Two-column technical view */
+    .split-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    @media (max-width: 960px) { .split-2 { grid-template-columns: 1fr; } }
+
+    canvas.matrix-canvas {
+      width: 100%;
+      height: 210px;
+      display: block;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: #181a1f;
+    }
+    canvas.chart-canvas {
+      width: 100%;
+      height: 205px;
+      display: block;
+    }
+
+    /* Page Table & Inspector */
+    .pt-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-height: 125px;
+      overflow-y: auto;
+      padding: 2px 0;
+    }
+    .pt-btn {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--subtle);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .pt-btn:hover { border-color: var(--ink); }
+    .pt-btn.active {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+    }
+    .translator {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--ink-2);
+    }
+    .log-stream {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: #181a1f;
+      color: #e5e7eb;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      height: 118px;
+      overflow-y: auto;
+      line-height: 1.5;
+    }
+
+    /* Tables & Tab 2/3 */
+    table.clean-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      margin-top: 8px;
+    }
+    table.clean-tbl th, table.clean-tbl td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    table.clean-tbl th {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border-strong);
+    }
+    table.clean-tbl td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+    .note-cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    @media (max-width: 850px) { .note-cols { grid-template-columns: 1fr; } }
+    .note-cols h3 { margin: 0 0 6px; font-size: 0.94rem; }
+    .note-cols p { margin: 0; color: var(--ink-2); font-size: 0.86rem; }
+
+    .gpu-summary {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 14px 0 20px;
+    }
+    @media (max-width: 850px) { .gpu-summary { grid-template-columns: 1fr 1fr; } }
+    .stat-cell .lbl { font-size: 0.76rem; color: var(--muted); }
+    .stat-cell .val { font-family: var(--mono); font-size: 1.2rem; font-weight: 600; margin-top: 2px; }
+    .blk-chip {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 3px;
+      color: #fff;
+      margin: 2px;
+    }
+
+    /* Interactive Prompt KV Comparator */
+    .prompt-lab {
+      margin-top: 26px;
+      padding-top: 20px;
+      border-top: 2px solid var(--border-strong);
+    }
+    .prompt-input-row {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .prompt-input-row textarea {
+      flex: 1;
+      min-width: 260px;
+      font-family: var(--sans);
+      font-size: 0.88rem;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 8px 10px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+    .prompt-input-row textarea:focus {
+      outline: 2px solid var(--accent);
+      border-color: var(--accent);
+    }
+    .preset-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .pill-btn {
+      font-size: 0.76rem;
+      padding: 3px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .pill-btn:hover { border-color: var(--ink); color: var(--ink); }
+    .prompt-out-card {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+    }
+    .prompt-out-meta {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .prompt-out-text {
+      font-size: 0.92rem;
+      color: var(--ink);
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+    .gpu-summary-5 {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 14px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 12px 0 18px;
+    }
+    @media (max-width: 960px) { .gpu-summary-5 { grid-template-columns: 1fr 1fr; } }
+    .blk-grid-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    .kv-blk-box {
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 5px 6px;
+      background: var(--subtle);
+    }
+    .kv-blk-box .blk-hdr {
+      font-family: var(--mono);
+      font-size: 0.71rem;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 4px;
+    }
+    .kv-slot-row { display: flex; gap: 2px; }
+    .kv-slot {
+      width: 13px;
+      height: 16px;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .kv-slot.prompt { background: #2b5b84; }
+    .kv-slot.gen { background: #0f766e; }
+    .kv-slot.tail {
+      background: repeating-linear-gradient(-45deg, #e5e7eb, #e5e7eb 2px, #cbd5e1 2px, #cbd5e1 4px);
+      cursor: default;
+    }
+    .kv-slot.sel { outline: 2px solid #f59e0b; outline-offset: 1px; }
+    .tok-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-height: 155px;
+      overflow-y: auto;
+      padding: 2px 0;
+    }
+    .tok-chip {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 2px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .tok-chip.prompt { border-left: 3px solid #2b5b84; }
+    .tok-chip.gen { border-left: 3px solid #0f766e; }
+    .tok-chip.sel { background: #fef3c7; border-color: #d97706; font-weight: 600; }
+    @keyframes advFlash {
+      0% { background: #ccfbf1; }
+      100% { background: transparent; }
+    }
+    tr.adv-updated td { animation: advFlash 0.65s ease-out; }
+    .adv-status {
+      margin-top: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .batch-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .batch-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 8px 12px;
+    }
+    .batch-uid {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      min-width: 62px;
+      color: var(--ink);
+    }
+    .batch-row input[type="text"] {
+      flex: 1;
+      min-width: 240px;
+      font-family: var(--sans);
+      font-size: 0.85rem;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 6px 9px;
+    }
+    .batch-auto-banner {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      font-size: 0.86rem;
+      color: #1e3a8a;
+    }
+    .user-res-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 10px;
+    }
+    @media (max-width: 900px) { .user-res-grid { grid-template-columns: 1fr; } }
+    .user-res-card {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 11px 13px;
+    }
+    .tbl-scroll {
+      max-height: 310px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-top: 10px;
+    }
+    @keyframes blinkCur { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    .stream-cur {
+      display: inline-block;
+      width: 7px;
+      height: 14px;
+      background: var(--paged);
+      vertical-align: -2px;
+      margin-left: 2px;
+      animation: blinkCur 0.8s steps(1) infinite;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Paged KV-Cache Memory Allocator</h1>
+      <p class="subtitle">Comparing contiguous worst-case reservation against fixed-size block paging for LLM serving</p>
+    </div>
+    <div class="env-status">
+      <span id="envDot" class="dot"></span>
+      <span id="envText">Checking runtime environment...</span>
+    </div>
+  </header>
+
+  <div class="container">
+    <div class="nav-row">
+      <div class="tabs">
+        <button class="tab-btn active" onclick="switchTab('sim', this)">Allocation Simulator</button>
+        <button class="tab-btn" onclick="switchTab('adv', this)">Prefix Sharing &amp; CPU Swap</button>
+        <button class="tab-btn" onclick="switchTab('gpu', this)">GPU Validation (Qwen3-8B)</button>
+      </div>
+      <div id="viewToggle" class="view-toggle">
+        <button class="seg-btn active" onclick="setViewMode('both', this)">Both Views</button>
+        <button class="seg-btn" onclick="setViewMode('ruler', this)">Memory Ruler</button>
+        <button class="seg-btn" onclick="setViewMode('matrix', this)">Block Matrix</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: ALLOCATION SIMULATOR -->
+    <div id="tab-sim" class="panel active">
+      <div class="toolbar">
+        <div class="tool-group">
+          <button id="playBtn" class="btn btn-primary" onclick="togglePlay()">Play</button>
+          <button class="btn" onclick="stepBy(-1)">&larr;</button>
+          <button class="btn" onclick="stepBy(1)">&rarr;</button>
+          <button class="btn" onclick="resetSim()">Reset</button>
+          <select id="speed" title="Playback speed">
+            <option value="220">1&times;</option>
+            <option value="70" selected>3&times;</option>
+            <option value="20">10&times;</option>
+          </select>
+        </div>
+
+        <div class="scrubber">
+          <input id="stepSlider" type="range" min="0" max="100" value="0" oninput="jumpStep(this.value)" />
+          <span id="stepBadge" class="mono-num">Step 0 / 0</span>
+        </div>
+
+        <div class="tool-group">
+          <span class="tool-label">Workload</span>
+          <select id="scenario" onchange="loadSim()">
+            <option value="10">10 requests</option>
+            <option value="50" selected>50 requests</option>
+            <option value="200">200 requests</option>
+          </select>
+          <span class="tool-label">Capacity</span>
+          <select id="capacity" onchange="loadSim()">
+            <option value="1024">1024</option>
+            <option value="2048" selected>2048</option>
+            <option value="4096">4096</option>
+          </select>
+          <span class="tool-label">Block</span>
+          <select id="blockSize" onchange="loadSim()">
+            <option value="1">1</option>
+            <option value="4" selected>4</option>
+            <option value="16">16</option>
+            <option value="64">64</option>
+            <option value="256">256</option>
+          </select>
+          <span class="tool-label">Seed</span>
+          <input id="seed" type="number" value="42" style="width:62px" title="Random seed" onchange="loadSim()" />
+        </div>
+      </div>
+
+      <!-- INTUITIVE LINEAR MEMORY RULER -->
+      <section id="rulerSection" class="ruler-block" style="border-top:none;padding-top:0">
+        <div class="sec-head">
+          <h2>Linear Memory Ruler (0 &rarr; Capacity)</h2>
+          <div class="legend" style="margin:0">
+            <span><i class="box-sw" style="background:#2b5b84"></i>Active tokens</span>
+            <span><i class="box-sw hatch"></i>Reserved but unused (wasted)</span>
+            <span><i class="box-sw" style="background:#f3f4f6"></i>Free gap</span>
+          </div>
+        </div>
+
+        <div class="ruler-row">
+          <div class="ruler-meta">
+            <div class="method-title">
+              Traditional Contiguous Reservation
+              <span class="tag-line">&mdash; locks one unbroken slice per request</span>
+            </div>
+            <div class="metrics-inline">
+              <span>Used: <b id="tUtil">0%</b></span>
+              <span>Wasted: <b id="tWaste" style="color:var(--trad)">0</b></span>
+              <span>Ext. Frag: <b id="tExt">0%</b></span>
+              <span>Active / Queue: <b id="tRun">0 / 0</b></span>
+              <span>Finished: <b id="tDoneCnt">0 / 50</b></span>
+            </div>
+          </div>
+          <canvas id="tradRuler" class="ruler-canvas"></canvas>
+          <div id="tradCaption" class="ruler-caption"></div>
+        </div>
+
+        <div class="ruler-row">
+          <div class="ruler-meta">
+            <div class="method-title">
+              Paged Block Allocation
+              <span class="tag-line">&mdash; assigns small fixed blocks anywhere memory is free</span>
+            </div>
+            <div class="metrics-inline">
+              <span>Used: <b id="pUtil" style="color:var(--paged)">0%</b></span>
+              <span>Wasted: <b id="pWaste">0</b></span>
+              <span>Ext. Frag: <b style="color:var(--paged)">0.0%</b></span>
+              <span>Active / Queue: <b id="pRun">0 / 0</b></span>
+              <span>Finished: <b id="pDoneCnt" style="color:var(--paged)">0 / 50</b></span>
+            </div>
+          </div>
+          <canvas id="pagedRuler" class="ruler-canvas"></canvas>
+          <div id="pagedCaption" class="ruler-caption"></div>
+        </div>
+      </section>
+
+      <!-- TECHNICAL 2D BLOCK MATRIX -->
+      <section id="matrixSection" class="split-2">
+        <div>
+          <div class="sec-head">
+            <h2>Traditional Memory Matrix</h2>
+            <span class="hint">Dark = free · Grey = wasted tail · Colour = active</span>
+          </div>
+          <canvas id="tradCanvas" class="matrix-canvas"></canvas>
+        </div>
+        <div>
+          <div class="sec-head">
+            <h2>Paged Memory Matrix</h2>
+            <span class="hint">Flash = newly allocated · Click a request below to isolate</span>
+          </div>
+          <canvas id="pagedCanvas" class="matrix-canvas"></canvas>
+        </div>
+      </section>
+
+      <!-- CHART & PAGE TABLE INSPECTOR -->
+      <section class="split-2" style="margin-top:20px">
+        <div>
+          <div class="sec-head">
+            <h2>Memory Utilisation Over Time</h2>
+            <span class="hint">Percentage of capacity holding real tokens</span>
+          </div>
+          <canvas id="chartCanvas" class="chart-canvas"></canvas>
+        </div>
+        <div>
+          <div class="sec-head">
+            <h2>Active Page Tables &amp; Address Translation</h2>
+            <span class="hint">Select a request to highlight blocks</span>
+          </div>
+          <div id="pageTablesBox" class="pt-list"></div>
+          <div id="translatorBox" class="translator">Click any active request above to trace logical-to-physical mapping.</div>
+          <div id="eventLog" class="log-stream"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 2: ADVANCED FEATURES -->
+    <div id="tab-adv" class="panel">
+      <div class="toolbar">
+        <div class="tool-group">
+          <span class="tool-label">Workload</span>
+          <select id="advScenario" onchange="syncAdvControl('scenario', this.value)">
+            <option value="10">10 requests</option>
+            <option value="50" selected>50 requests</option>
+            <option value="200">200 requests</option>
+          </select>
+          <span class="tool-label">Block</span>
+          <select id="advBlockSize" onchange="syncAdvControl('blockSize', this.value)">
+            <option value="1">1</option>
+            <option value="4" selected>4</option>
+            <option value="16">16</option>
+            <option value="64">64</option>
+            <option value="256">256</option>
+          </select>
+          <span class="tool-label">Shared System Prompt Length</span>
+          <select id="prefixLen" onchange="refreshAdvTable()">
+            <option value="16">16 tokens</option>
+            <option value="32" selected>32 tokens</option>
+            <option value="64">64 tokens</option>
+          </select>
+        </div>
+        <button id="refreshAdvBtn" class="btn btn-primary" onclick="refreshAdvTable()">Refresh Table</button>
+      </div>
+
+      <table class="clean-tbl">
+        <thead>
+          <tr>
+            <th>Allocation Policy</th>
+            <th>Total Steps</th>
+            <th>Avg Wait (steps)</th>
+            <th>Peak Running</th>
+            <th>Utilisation %</th>
+            <th>Recomputed Waste</th>
+            <th>CPU Swap Ops</th>
+            <th>Prefix Blocks Reused</th>
+          </tr>
+        </thead>
+        <tbody id="advTableBody"></tbody>
+      </table>
+      <div id="advStatusText" class="adv-status"></div>
+
+      <div class="note-cols">
+        <div>
+          <h3>Prefix Sharing (Copy-on-Write)</h3>
+          <p>Requests that begin with the same system prompt share read-only physical blocks (<code>ref_count &gt; 1</code>) instead of storing duplicate KV copies. Only when a sequence diverges inside a partially filled tail block does <code>SharedPagedAllocator</code> allocate a private block copy.</p>
+        </div>
+        <div>
+          <h3>CPU RAM Swap Preemption</h3>
+          <p>Under full GPU memory pressure, baseline paging discards the newest request and restarts it from zero (wasting 5,515 generated tokens on the 200-request workload). CPU swap parks the victim's KV state in host RAM and resumes from where it paused—eliminating wasted recomputation.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: GPU VALIDATION -->
+    <div id="tab-gpu" class="panel">
+      <div class="toolbar">
+        <div id="gpuSubtitle" style="font-size:0.86rem;color:var(--ink-2)">Checking GPU availability...</div>
+        <div class="tool-group">
+          <button class="btn" onclick="runGpuDemo('benchmark')">Load Verified RTX 4500 Ada Data</button>
+          <button id="runLiveGpuBtn" class="btn btn-primary" style="display:none" onclick="runGpuDemo('live_gpu')">Run Live on CUDA GPU</button>
+        </div>
+      </div>
+
+      <div class="gpu-summary">
+        <div class="stat-cell"><div class="lbl">Traditional Reservation</div><div id="gTrad" class="val" style="color:var(--trad)">154.69 MB</div></div>
+        <div class="stat-cell"><div class="lbl">Paged Allocated</div><div id="gPaged" class="val" style="color:var(--paged)">27.00 MB</div></div>
+        <div class="stat-cell"><div class="lbl">KV Memory Saved</div><div id="gSaved" class="val">82.5%</div></div>
+        <div class="stat-cell"><div class="lbl">Token-for-Token Parity</div><div id="gMatch" class="val" style="color:var(--paged)">100% Exact</div></div>
+      </div>
+
+      <div class="sec-head">
+        <h2>Concurrent Request Block Tables (Qwen/Qwen3-8B · GQA 36 Layers, 8 KV Heads, B = 8)</h2>
+      </div>
+      <div id="gpuRequestsBox"></div>
+
+      <div id="gpuRawCard" style="display:none;margin-top:16px">
+        <div class="sec-head"><h2>Live Execution Output</h2></div>
+        <pre id="gpuRawLog" class="log-stream" style="height:220px;margin:0;white-space:pre-wrap"></pre>
+      </div>
+
+      <!-- INTERACTIVE MULTI-USER PROMPT & WORKLOAD LAB -->
+      <section class="prompt-lab">
+        <div class="sec-head">
+          <h2>Multi-User Prompt &amp; Resource Allocation Lab</h2>
+          <span class="hint">Enter N=1..10 for individual custom user prompts · N &gt; 10 automatically generates prompts &amp; workload</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="tool-group">
+            <span class="tool-label">Requests (Users)</span>
+            <input id="batchCount" type="number" min="1" max="200" value="5" style="width:68px" onchange="rebuildBatchInputs()" oninput="rebuildBatchInputs()" />
+            <div class="preset-pills" style="margin:0">
+              <button class="pill-btn" onclick="setBatchPreset(1)">1</button>
+              <button class="pill-btn" onclick="setBatchPreset(3)">3</button>
+              <button class="pill-btn" onclick="setBatchPreset(5)">5</button>
+              <button class="pill-btn" onclick="setBatchPreset(10)">10</button>
+              <button class="pill-btn" onclick="setBatchPreset(25)">25 (Auto)</button>
+              <button class="pill-btn" onclick="setBatchPreset(50)">50 (Auto)</button>
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <span class="tool-label">KV Capacity</span>
+            <select id="batchCap">
+              <option value="1024" selected>1024 tok (144 MB)</option>
+              <option value="2048">2048 tok (288 MB)</option>
+              <option value="4096">4096 tok (576 MB)</option>
+            </select>
+            <span class="tool-label">Block</span>
+            <select id="batchBlock">
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="16">16</option>
+            </select>
+            <button id="batchRunBtn" class="btn btn-primary" onclick="runBatchOrSingle()">Run Concurrent Batch</button>
+          </div>
+        </div>
+
+        <!-- N == 1 single prompt presets -->
+        <div id="singlePresetPills" class="preset-pills" style="display:none">
+          <button class="pill-btn" onclick="setPromptPreset('Explain in 2 sentences why operating systems use memory paging.')">OS Memory Paging</button>
+          <button class="pill-btn" onclick="setPromptPreset('What is a KV cache in large language models? Answer concisely.')">KV Cache Role</button>
+          <button class="pill-btn" onclick="setPromptPreset('Explain how internal and external fragmentation slow down GPU serving.')">Fragmentation Cost</button>
+          <button class="pill-btn" onclick="setPromptPreset('Write a short 3-line haiku about GPU memory pages.')">GPU Haiku</button>
+        </div>
+
+        <!-- Dynamic 1..10 Prompt Areas OR >10 Auto-Workload Banner -->
+        <div id="batchInputsArea"></div>
+
+        <!-- SINGLE-PROMPT (N=1) DETAILED VIEW -->
+        <div id="singleCompareSection" style="display:none">
+          <div id="promptOutCard" class="prompt-out-card">
+            <div class="prompt-out-meta">
+              <span id="promptModeBadge" style="font-weight:600;color:var(--ink-2)">Ready</span>
+              <span id="promptParityBadge" class="ok-text"></span>
+            </div>
+            <div id="promptOutText" class="prompt-out-text"></div>
+          </div>
+
+          <div id="promptCompareBody" style="display:none">
+            <div class="gpu-summary-5">
+              <div class="stat-cell"><div class="lbl">Prompt + Output Used</div><div id="pcUsed" class="val">-</div></div>
+              <div class="stat-cell"><div class="lbl">Traditional Reserved (Worst-Case)</div><div id="pcTrad" class="val" style="color:var(--trad)">-</div></div>
+              <div class="stat-cell"><div class="lbl">Paged Allocated (Lazy Blocks)</div><div id="pcPaged" class="val" style="color:var(--paged)">-</div></div>
+              <div class="stat-cell"><div class="lbl">KV VRAM Saved</div><div id="pcSaved" class="val" style="color:var(--paged)">-</div></div>
+              <div class="stat-cell"><div class="lbl">Users Fitting in 1 GB KV Pool</div><div id="pcConc" class="val">-</div></div>
+            </div>
+
+            <div class="ruler-block" style="border-top:none;padding-top:4px">
+              <div class="sec-head">
+                <h2>Proportional VRAM Footprint (0 &rarr; Traditional Worst-Case Reservation)</h2>
+                <div class="legend" style="margin:0">
+                  <span><i class="box-sw" style="background:#2b5b84"></i>Prompt KV</span>
+                  <span><i class="box-sw" style="background:#0f766e"></i>Generated KV</span>
+                  <span><i class="box-sw hatch"></i>Reserved &amp; Wasted</span>
+                  <span><i class="box-sw" style="background:#ecfdf5;border-color:#0f766e"></i>Reclaimed VRAM</span>
+                </div>
+              </div>
+              <canvas id="promptRulerCanvas" style="width:100%;height:112px;display:block;border:1px solid var(--border);border-radius:4px;background:#fff"></canvas>
+            </div>
+
+            <div class="split-2" style="margin-top:14px">
+              <div>
+                <div class="sec-head">
+                  <h2>Paged Physical KV Blocks (<span id="pcBlkTitle">B = 8</span>)</h2>
+                  <span class="hint">Blue = prompt &middot; Teal = generated &middot; Grey = unused tail &lt; B</span>
+                </div>
+                <div id="pcBlockGrid" class="blk-grid-wrap"></div>
+              </div>
+              <div>
+                <div class="sec-head">
+                  <h2>Token-to-Block Inspector</h2>
+                  <span class="hint">Click any prompt or reply token to locate its GPU slot</span>
+                </div>
+                <div id="pcTokenChips" class="tok-chips"></div>
+                <div id="pcTokenDetail" class="translator">Click any token above to verify its physical KV block and slot.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- MULTI-USER (N=2..200) RESOURCE ALLOCATION VIEW -->
+        <div id="batchCompareSection" style="display:none">
+          <div id="batchModeBanner" class="prompt-out-card" style="margin-bottom:12px">
+            <div class="prompt-out-meta" style="margin:0">
+              <span id="batchModeLabel" style="font-weight:600;color:var(--ink-2)">-</span>
+              <span id="batchSubStat" class="ok-text"></span>
+            </div>
+          </div>
+
+          <div class="gpu-summary-5">
+            <div class="stat-cell"><div class="lbl">Requests Served</div><div id="bcCount" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Peak Concurrent (Paged vs Trad)</div><div id="bcPeakRun" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Traditional Reserved</div><div id="bcTradMb" class="val" style="color:var(--trad)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Paged Allocated (% Saved)</div><div id="bcPagedMb" class="val" style="color:var(--paged)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Steps (Paged vs Trad)</div><div id="bcSteps" class="val">-</div></div>
+          </div>
+
+          <!-- Shared Resource Timeline Rulers inside Tab 3 -->
+          <div class="ruler-block" style="border-top:none;padding-top:4px">
+            <div class="toolbar" style="margin-bottom:10px;padding:7px 10px">
+              <div class="tool-group">
+                <button id="batchPlayBtn" class="btn btn-primary" onclick="toggleBatchPlay()">Play Allocation</button>
+                <button class="btn" onclick="stepBatchBy(-1)">&larr;</button>
+                <button class="btn" onclick="stepBatchBy(1)">&rarr;</button>
+              </div>
+              <div class="scrubber">
+                <input id="batchStepSlider" type="range" min="0" max="100" value="0" oninput="jumpBatchStep(this.value)" />
+                <span id="batchStepBadge" class="mono-num">Step 0 / 0</span>
+              </div>
+            </div>
+
+            <div class="ruler-row">
+              <div class="ruler-meta">
+                <div class="method-title">Traditional Contiguous Pool <span class="tag-line">&mdash; upfront worst-case slice per user</span></div>
+                <div class="metrics-inline">
+                  <span>Used: <b id="btUtil">0%</b></span>
+                  <span>Wasted: <b id="btWaste" style="color:var(--trad)">0</b></span>
+                  <span>Ext. Frag: <b id="btExt">0%</b></span>
+                  <span>Active / Queue: <b id="btRun">0 / 0</b></span>
+                </div>
+              </div>
+              <canvas id="batchTradRuler" class="ruler-canvas"></canvas>
+              <div id="batchTradCap" class="ruler-caption"></div>
+            </div>
+
+            <div class="ruler-row">
+              <div class="ruler-meta">
+                <div class="method-title">Paged KV Pool <span class="tag-line">&mdash; fixed blocks shared dynamically across all active users</span></div>
+                <div class="metrics-inline">
+                  <span>Used: <b id="bpUtil" style="color:var(--paged)">0%</b></span>
+                  <span>Wasted: <b id="bpWaste">0</b></span>
+                  <span>Ext. Frag: <b style="color:var(--paged)">0.0%</b></span>
+                  <span>Active / Queue: <b id="bpRun">0 / 0</b></span>
+                </div>
+              </div>
+              <canvas id="batchPagedRuler" class="ruler-canvas"></canvas>
+              <div id="batchPagedCap" class="ruler-caption"></div>
+            </div>
+          </div>
+
+          <div class="sec-head" style="margin-top:8px">
+            <h2 id="batchResultsTitle">Per-User Prompt, Reply &amp; KV Block Breakdown</h2>
+            <span id="batchResultsHint" class="hint">Showing Traditional contiguous reservation vs. interleaved Paged KV blocks</span>
+          </div>
+          <div id="batchResultsContainer"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+<script>
+// Restrained academic palette (Tableau / Nord inspired, colorblind-friendly)
+const PALETTE = [
+  "#2b5b84", "#0f766e", "#b45309", "#6d28d9", "#9f1239",
+  "#0369a1", "#4d7c0f", "#9a3412", "#3730a3", "#0e7490",
+  "#86198f", "#15803d", "#334155", "#1e40af", "#7c2d12"
+];
+
+let simData = null;
+let curStep = 0;
+let timer = null;
+let viewMode = "both";
+let selectedRid = null;
+let selectedTokenPos = null;
+let prevTradCells = null;
+let prevPagedCells = null;
+let tradFlash = null;
+let pagedFlash = null;
+
+let envIsCuda = false;
+
+function switchTab(name, btn) {
+  document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + name).classList.add("active");
+  btn.classList.add("active");
+  document.getElementById("viewToggle").style.display = name === "sim" ? "inline-flex" : "none";
+  if (name === "gpu") {
+    rebuildBatchInputs();
+    if (batchCompareData) setTimeout(() => renderBatchStep(), 10);
+    else if (promptCompareData) setTimeout(() => drawPromptCompareRuler(promptCompareData), 10);
+    else if (!envIsCuda) runBatchOrSingle();
+  } else {
+    stopBatchPlay();
+  }
+}
+
+window.addEventListener("resize", () => {
+  if (promptCompareData) drawPromptCompareRuler(promptCompareData);
+  if (batchCompareData) renderBatchStep();
+});
+
+function setViewMode(mode, btn) {
+  viewMode = mode;
+  document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("rulerSection").style.display = (mode === "both" || mode === "ruler") ? "block" : "none";
+  document.getElementById("matrixSection").style.display = (mode === "both" || mode === "matrix") ? "grid" : "none";
+  renderStep();
+}
+
+function applyEnv(env) {
+  envIsCuda = !!env.cuda;
+  const dot = document.getElementById("envDot");
+  const txt = document.getElementById("envText");
+  if (env.cuda) {
+    dot.className = "dot cuda";
+    txt.textContent = `${env.gpu_name} · CUDA Active`;
+    document.getElementById("gpuSubtitle").textContent = `Connected to ${env.gpu_name} — ready for live Qwen/Qwen3-8B execution`;
+    if (env.has_transformers) document.getElementById("runLiveGpuBtn").style.display = "inline-block";
+  } else {
+    txt.textContent = `Laptop Replica (Python ${env.python})`;
+    document.getElementById("gpuSubtitle").textContent = `${env.gpu_name} — displaying verified RTX 4500 Ada Qwen/Qwen3-8B measurements`;
+  }
+}
+
+async function loadEnv() {
+  const res = await fetch("/api/env");
+  applyEnv(await res.json());
+}
+
+function applySim(data, initialUi) {
+  simData = data;
+  document.getElementById("scenario").value = String(data.params.n);
+  document.getElementById("advScenario").value = String(data.params.n);
+  document.getElementById("capacity").value = String(data.params.capacity);
+  document.getElementById("blockSize").value = String(data.params.block);
+  document.getElementById("advBlockSize").value = String(data.params.block);
+  document.getElementById("seed").value = String(data.params.seed);
+  document.getElementById("prefixLen").value = String(data.params.prefix_len);
+
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  document.getElementById("stepSlider").max = maxStep;
+  const reqStep = initialUi && initialUi.step !== null ? Number(initialUi.step) : 60;
+  curStep = Math.max(0, Math.min(maxStep, reqStep));
+  document.getElementById("stepSlider").value = curStep;
+  selectedRid = (initialUi && initialUi.select !== null) ? String(initialUi.select) : null;
+  renderAdvTable();
+  renderStep();
+}
+
+async function loadSim() {
+  stopPlay();
+  selectedRid = null;
+  selectedTokenPos = null;
+  prevTradCells = null;
+  prevPagedCells = null;
+  tradFlash = null;
+  pagedFlash = null;
+
+  const n = document.getElementById("scenario").value;
+  const cap = document.getElementById("capacity").value;
+  const bs = document.getElementById("blockSize").value;
+  const seed = document.getElementById("seed").value;
+  const prefix = document.getElementById("prefixLen").value;
+
+  const res = await fetch(`/api/simulate?n=${n}&capacity=${cap}&block=${bs}&seed=${seed}&prefix_len=${prefix}`);
+  applySim(await res.json(), null);
+}
+
+function decodeRle(rle, cap) {
+  const out = new Int32Array(cap);
+  let pos = 0;
+  for (let k = 0; k < rle.length; k += 2) {
+    const val = rle[k];
+    const cnt = rle[k + 1];
+    if (val !== 0) out.fill(val, pos, pos + cnt);
+    pos += cnt;
+  }
+  return out;
+}
+
+// Draw clean 1D horizontal memory ruler so anyone immediately sees contiguous gaps vs tight packing
+function drawRuler(canvas, rle, capacity, blockSize, isPaged) {
+  if (!canvas || canvas.clientWidth === 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  ctx.fillStyle = "#f3f4f6";
+  ctx.fillRect(0, 0, w, h);
+
+  let pos = 0;
+  const scale = w / capacity;
+  for (let k = 0; k < rle.length; k += 2) {
+    const val = rle[k];
+    const cnt = rle[k + 1];
+    const x = pos * scale;
+    const rw = cnt * scale;
+    if (val === 1) {
+      ctx.fillStyle = "#d1d5db";
+      ctx.fillRect(x, 0, Math.max(0.8, rw), h);
+      // Subtle diagonal stripe on wasted memory
+      ctx.strokeStyle = "rgba(107,114,128,0.35)";
+      ctx.lineWidth = 1;
+      for (let sx = x - h; sx < x + rw; sx += 7) {
+        ctx.beginPath();
+        ctx.moveTo(Math.max(x, sx), Math.min(h, Math.max(0, x - sx)));
+        ctx.lineTo(Math.min(x + rw, sx + h), Math.max(0, Math.min(h, x + rw - sx)));
+        ctx.stroke();
+      }
+    } else if (val >= 2) {
+      ctx.fillStyle = PALETTE[(val - 2) % PALETTE.length];
+      ctx.fillRect(x, 0, Math.max(1, rw), h);
+    }
+    pos += cnt;
+  }
+
+  if (isPaged && blockSize >= 8) {
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 0.7;
+    for (let i = blockSize; i < capacity; i += blockSize) {
+      const x = i * scale;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+  }
+}
+
+function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, flashArr, highlightRid, spotlightSlot) {
+  if (!canvas || canvas.clientWidth === 0) return { cells: null, flash: flashArr };
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const cells = decodeRle(rle, capacity);
+  if (!flashArr || flashArr.length !== capacity) flashArr = new Float32Array(capacity);
+  for (let i = 0; i < capacity; i++) {
+    if (prevCells && prevCells[i] === 0 && cells[i] !== 0) {
+      flashArr[i] = 1.0;
+    } else if (flashArr[i] > 0.03) {
+      flashArr[i] *= 0.78;
+    } else {
+      flashArr[i] = 0;
+    }
+  }
+
+  const cols = capacity <= 2048 ? 64 : 128;
+  const rows = Math.ceil(capacity / cols);
+  const cw = w / cols;
+  const ch = h / rows;
+
+  ctx.fillStyle = "#181a1f";
+  ctx.fillRect(0, 0, w, h);
+
+  const targetVal = highlightRid !== null ? (Number(highlightRid) + 2) : null;
+
+  for (let i = 0; i < capacity; i++) {
+    const val = cells[i];
+    if (val === 0) continue;
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    const x = c * cw;
+    const y = r * ch;
+
+    if (val === 1) {
+      ctx.fillStyle = targetVal !== null ? "rgba(209,213,219,0.22)" : "#9ca3af";
+    } else {
+      const col = PALETTE[(val - 2) % PALETTE.length];
+      ctx.fillStyle = (targetVal !== null && val !== targetVal) ? "rgba(156,163,175,0.2)" : col;
+    }
+    ctx.fillRect(x, y, Math.max(1, cw - 0.5), Math.max(1, ch - 0.5));
+
+    if (flashArr[i] > 0.04) {
+      ctx.fillStyle = `rgba(255,255,255,${(flashArr[i] * 0.65).toFixed(2)})`;
+      ctx.fillRect(x, y, Math.max(1, cw - 0.5), Math.max(1, ch - 0.5));
+    }
+    if (targetVal !== null && val === targetVal) {
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(x + 0.4, y + 0.4, Math.max(1, cw - 0.8), Math.max(1, ch - 0.8));
+    }
+  }
+
+  if (isPaged && blockSize >= 4 && blockSize <= 64) {
+    ctx.strokeStyle = "rgba(0,0,0,0.28)";
+    ctx.lineWidth = 0.6;
+    for (let i = 0; i < capacity; i += blockSize) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      ctx.strokeRect(c * cw, r * ch, cw * Math.min(blockSize, cols - c), ch);
+    }
+  }
+
+  if (spotlightSlot !== null && spotlightSlot >= 0 && spotlightSlot < capacity) {
+    const r = Math.floor(spotlightSlot / cols);
+    const c = spotlightSlot % cols;
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(c * cw - 1, r * ch - 1, cw + 2, ch + 2);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(c * cw - 2, r * ch - 2, cw + 4, ch + 4);
+  }
+  return { cells, flash: flashArr };
+}
+
+function drawUtilChart() {
+  const canvas = document.getElementById("chartCanvas");
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 38, r: 12, t: 18, b: 22 };
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+
+  ctx.strokeStyle = "#e5e7eb";
+  ctx.fillStyle = "#6b7280";
+  ctx.font = "11px sans-serif";
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = pad.t + ph * (1 - pct / 100);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    ctx.fillText(pct + "%", 2, y + 3);
+  }
+
+  const cap = simData.params.capacity;
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  const drawSeries = (frames, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    const limit = Math.min(curStep, frames.length - 1);
+    for (let i = 0; i <= limit; i++) {
+      const x = pad.l + (i / Math.max(1, maxStep)) * pw;
+      const y = pad.t + ph * (1 - (frames[i].used / cap));
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  drawSeries(simData.traditional.frames, "#b91c1c");
+  drawSeries(simData.paged.frames, "#0f766e");
+
+  ctx.fillStyle = "#b91c1c"; ctx.fillRect(pad.l + 6, 5, 12, 2.5);
+  ctx.fillStyle = "#374151"; ctx.fillText("Traditional", pad.l + 22, 10);
+  ctx.fillStyle = "#0f766e"; ctx.fillRect(pad.l + 96, 5, 12, 2.5);
+  ctx.fillStyle = "#374151"; ctx.fillText("Paged", pad.l + 112, 10);
+}
+
+function selectReq(rid) {
+  selectedRid = (selectedRid === rid) ? null : rid;
+  selectedTokenPos = null;
+  renderStep();
+}
+
+function setTokenPos(pos) {
+  selectedTokenPos = Number(pos);
+  renderStep();
+}
+
+function renderStep() {
+  if (!simData) return;
+  const cap = simData.params.capacity;
+  const bs = simData.params.block;
+  const totalReqs = simData.traditional.total_requests;
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+
+  document.getElementById("stepBadge").textContent = `Step ${curStep} / ${maxStep}`;
+  document.getElementById("stepSlider").value = curStep;
+
+  const tDone = curStep >= simData.traditional.steps;
+  const tF = tDone ? null : simData.traditional.frames[curStep];
+  const tComp = tDone ? totalReqs : tF.completed;
+
+  const pDone = curStep >= simData.paged.steps;
+  const pF = pDone ? null : simData.paged.frames[curStep];
+  const pComp = pDone ? totalReqs : pF.completed;
+
+  document.getElementById("tUtil").textContent = tF ? `${(100 * tF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("tWaste").textContent = tF ? (tF.allocated - tF.used) : "0";
+  document.getElementById("tExt").textContent = tF ? `${(100 * tF.external).toFixed(1)}%` : "0%";
+  document.getElementById("tRun").textContent = tF ? `${tF.running} / ${tF.queue}` : "0 / 0";
+  document.getElementById("tDoneCnt").textContent = `${tComp} / ${totalReqs}`;
+
+  document.getElementById("pUtil").textContent = pF ? `${(100 * pF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("pWaste").textContent = pF ? (pF.allocated - pF.used) : "0";
+  document.getElementById("pRun").textContent = pF ? `${pF.running} / ${pF.queue}` : "0 / 0";
+  document.getElementById("pDoneCnt").textContent = `${pComp} / ${totalReqs}`;
+
+  const tCapEl = document.getElementById("tradCaption");
+  if (tDone) {
+    tCapEl.innerHTML = `<span class="ok-text">Completed all ${totalReqs} requests in ${simData.traditional.steps} steps (avg utilisation ${simData.traditional.summary["Utilisation %"]}%).</span>`;
+  } else {
+    tCapEl.innerHTML = `<span class="${tF.blocked ? "warn-text" : ""}">${tF.narrator}</span>`;
+  }
+
+  const pCapEl = document.getElementById("pagedCaption");
+  if (pDone) {
+    pCapEl.innerHTML = `<span class="ok-text">Completed all ${totalReqs} requests in ${simData.paged.steps} steps (${(simData.traditional.steps / simData.paged.steps).toFixed(2)}&times; faster than Traditional; avg utilisation ${simData.paged.summary["Utilisation %"]}%).</span>`;
+  } else {
+    pCapEl.innerHTML = `<span class="ok-text">${pF.narrator}</span>`;
+  }
+
+  const tRle = tDone ? [0, cap] : simData.traditional.maps[curStep];
+  const pRle = pDone ? [0, cap] : simData.paged.maps[curStep];
+
+  if (viewMode === "both" || viewMode === "ruler") {
+    drawRuler(document.getElementById("tradRuler"), tRle, cap, bs, false);
+    drawRuler(document.getElementById("pagedRuler"), pRle, cap, bs, true);
+  }
+
+  let spotlightSlot = null;
+  const ptBox = document.getElementById("pageTablesBox");
+  const trBox = document.getElementById("translatorBox");
+  if (pF && Object.keys(pF.tables).length) {
+    if (selectedRid !== null && !(selectedRid in pF.tables)) {
+      selectedRid = null;
+      selectedTokenPos = null;
+    }
+    ptBox.innerHTML = Object.entries(pF.tables).map(([rid, blks]) => {
+      const sel = (selectedRid === rid) ? "active" : "";
+      const col = PALETTE[Number(rid) % PALETTE.length];
+      return `<button class="pt-btn ${sel}" onclick="selectReq('${rid}')">
+        <span style="display:inline-block;width:7px;height:7px;border-radius:1px;background:${col};margin-right:4px"></span>Req #${rid} &rarr; [${blks.join(", ")}]
+      </button>`;
+    }).join("");
+
+    if (selectedRid !== null) {
+      const blks = pF.tables[selectedRid];
+      const reqInfo = pF.active_reqs.find(r => String(r[0]) === selectedRid);
+      const tokLen = reqInfo ? reqInfo[2] : blks.length * bs;
+      const maxPos = Math.max(0, tokLen - 1);
+      const pPos = (selectedTokenPos === null) ? maxPos : Math.min(maxPos, selectedTokenPos);
+      const blkIdx = Math.floor(pPos / bs);
+      const offset = pPos % bs;
+      const physBlk = blks[blkIdx];
+      spotlightSlot = physBlk * bs + offset;
+      trBox.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:5px">
+          <span><b>Req #${selectedRid}</b> (${tokLen} tokens across ${blks.length} blocks)</span>
+          <span>Token p=${pPos}</span>
+          <input type="range" min="0" max="${maxPos}" value="${pPos}" oninput="setTokenPos(this.value)" style="flex:1;min-width:110px;accent-color:#f59e0b" />
+        </div>
+        <div>slot = tables[${selectedRid}][${pPos} // ${bs}] &times; ${bs} + (${pPos} mod ${bs}) = Blk ${physBlk} &times; ${bs} + ${offset} = <b style="color:#b45309">Slot ${spotlightSlot}</b></div>`;
+    } else {
+      trBox.textContent = "Click any active request above to highlight its blocks and scrub token address translation.";
+    }
+  } else {
+    selectedRid = null;
+    selectedTokenPos = null;
+    ptBox.innerHTML = `<span style="color:var(--muted);font-size:0.82rem">${pDone ? "All blocks freed cleanly." : "No active requests at this step."}</span>`;
+    trBox.textContent = "Press Play or Step to inspect active page tables.";
+  }
+
+  if (viewMode === "both" || viewMode === "matrix") {
+    const tOut = drawMemoryGrid(document.getElementById("tradCanvas"), tRle, cap, bs, false, prevTradCells, tradFlash, null, null);
+    const pOut = drawMemoryGrid(document.getElementById("pagedCanvas"), pRle, cap, bs, true, prevPagedCells, pagedFlash, selectedRid, spotlightSlot);
+    if (tOut) { prevTradCells = tOut.cells; tradFlash = tOut.flash; }
+    if (pOut) { prevPagedCells = pOut.cells; pagedFlash = pOut.flash; }
+  }
+
+  const logBox = document.getElementById("eventLog");
+  const evs = [];
+  for (let s = Math.max(0, curStep - 6); s <= Math.min(curStep, simData.paged.steps - 1); s++) {
+    for (const e of simData.paged.frames[s].events) evs.push(`[Step ${s}] ${e}`);
+  }
+  logBox.textContent = evs.length ? evs.join("\n") : "Press Play or Step to trace allocation events.";
+  logBox.scrollTop = logBox.scrollHeight;
+
+  drawUtilChart();
+}
+
+function togglePlay() {
+  if (timer) { stopPlay(); return; }
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  if (curStep >= maxStep) curStep = 0;
+  document.getElementById("playBtn").textContent = "Pause";
+  const delay = Number(document.getElementById("speed").value);
+  timer = setInterval(() => {
+    if (curStep >= maxStep) { stopPlay(); return; }
+    curStep += 1;
+    renderStep();
+  }, delay);
+}
+
+function stopPlay() {
+  if (timer) { clearInterval(timer); timer = null; }
+  document.getElementById("playBtn").textContent = "Play";
+}
+
+function stepBy(delta) {
+  stopPlay();
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  curStep = Math.max(0, Math.min(maxStep, curStep + delta));
+  renderStep();
+}
+
+function resetSim() { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = 0; renderStep(); }
+function jumpStep(v) { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = Number(v); renderStep(); }
+
+function syncAdvControl(mainId, val) {
+  document.getElementById(mainId).value = val;
+  refreshAdvTable();
+}
+
+async function refreshAdvTable() {
+  const btn = document.getElementById("refreshAdvBtn");
+  const statusEl = document.getElementById("advStatusText");
+  btn.disabled = true;
+  btn.textContent = "Refreshing...";
+  statusEl.textContent = "Recomputing Recompute vs. CPU Swap vs. Prefix Sharing policies...";
+  try {
+    await loadSim();
+    renderAdvTable(true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Refresh Table";
+  }
+}
+
+function renderAdvTable(flash = false) {
+  const a = simData.advanced;
+  const p = simData.params;
+  const rows = [
+    ["Paged (Recompute on preemption)", a.recompute],
+    ["Paged + CPU Swap Preemption", a.swap],
+    [`Paged + CPU Swap + Prefix Sharing (${p.prefix_len})`, a.swap_prefix],
+  ];
+  const cls = flash ? ' class="adv-updated"' : '';
+  document.getElementById("advTableBody").innerHTML = rows.map(([name, r]) => `
+    <tr${cls}>
+      <td><b>${name}</b></td>
+      <td class="num">${r.steps}</td>
+      <td class="num">${r.avg_wait}</td>
+      <td class="num">${r.peak_running}</td>
+      <td class="num">${r.avg_util}%</td>
+      <td class="num">${r.recomputed_tokens}</td>
+      <td class="num">${r.swap_outs}</td>
+      <td class="num">${r.prefix_block_hits}</td>
+    </tr>
+  `).join("");
+  const now = new Date().toLocaleTimeString([], { hour12: false });
+  const tip = p.n < 200 ? " (Tip: select Workload = 200 requests to see heavy memory pressure & large Swap vs. Recompute gains)" : "";
+  document.getElementById("advStatusText").textContent =
+    `Active Config: ${p.n} requests · Capacity ${p.capacity} · Block B=${p.block} · Prefix ${p.prefix_len} · Updated ${now}${tip}`;
+}
+
+function applyGpuPayload(payload) {
+  const rawCard = document.getElementById("gpuRawCard");
+  const rawLog = document.getElementById("gpuRawLog");
+  if (payload.raw_output) {
+    rawCard.style.display = "block";
+    rawLog.textContent = payload.raw_output;
+  }
+  const d = payload.data;
+  if (!d) return;
+  document.getElementById("gTrad").textContent = `${d.trad_mb.toFixed(2)} MB (${d.trad_tokens} tok)`;
+  document.getElementById("gPaged").textContent = `${d.paged_mb.toFixed(2)} MB (${d.paged_tokens} tok)`;
+  document.getElementById("gSaved").textContent = `${d.saved_pct}%`;
+  document.getElementById("gMatch").textContent = d.all_match ? "100% Exact Match" : "Mismatch";
+
+  document.getElementById("gpuRequestsBox").innerHTML = d.requests.map((r, idx) => {
+    const color = PALETTE[idx];
+    const chips = r.blocks.map(b => `<span class="blk-chip" style="background:${color}">Blk ${b}</span>`).join("");
+    return `<div style="margin-bottom:14px">
+      <div style="font-size:0.86rem;margin-bottom:5px">
+        <b>Request ${r.rid}</b> <span style="color:var(--muted)">(prompt=${r.prompt} tok, generated=${r.gen} tok, max_out=${r.max_out})</span> &mdash;
+        <span style="color:var(--paged);font-weight:600">Exact match: ${r.match}</span>
+      </div>
+      <div>${chips}</div>
+    </div>`;
+  }).join("");
+}
+
+async function runGpuDemo(mode) {
+  const rawCard = document.getElementById("gpuRawCard");
+  const rawLog = document.getElementById("gpuRawLog");
+  if (mode === "live_gpu") {
+    rawCard.style.display = "block";
+    rawLog.textContent = "Loading Qwen/Qwen3-8B onto RTX 4500 Ada GPU and running 3 concurrent requests...";
+  }
+  const res = await fetch(`/api/gpu_demo?mode=${mode}`);
+  applyGpuPayload(await res.json());
+}
+
+const DEFAULT_BATCH_PROMPTS = [
+  "Explain in 2 sentences why operating systems use memory paging.",
+  "What is a KV cache in large language models? Answer concisely.",
+  "Give one advantage of fixed-size memory blocks over contiguous allocation.",
+  "Explain the difference between internal and external memory fragmentation.",
+  "How does Copy-on-Write save memory when two users share a system prompt?",
+  "Why is GPU VRAM more constrained during LLM decode than training?",
+  "What is Grouped-Query Attention and how does it reduce KV-cache size?",
+  "Summarize CPU swap preemption versus recomputing KV states.",
+  "Why is block_size = 4 or 8 preferred over block_size = 256 for paging?",
+  "Write a 2-sentence analogy explaining page tables to a non-technical reader."
+];
+
+let savedUserPrompts = [...DEFAULT_BATCH_PROMPTS];
+let savedUserMaxOuts = [256, 512, 256, 512, 256, 128, 256, 512, 256, 128];
+
+let promptCompareData = null;
+let selectedPromptToken = null;
+let batchCompareData = null;
+let batchCurStep = 0;
+let batchTimer = null;
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function setBatchPreset(n) {
+  document.getElementById("batchCount").value = String(n);
+  rebuildBatchInputs();
+}
+
+function saveCurrentPromptInputs() {
+  for (let i = 0; i < 10; i++) {
+    const pEl = document.getElementById(`batchPrompt_${i}`);
+    const mEl = document.getElementById(`batchMaxOut_${i}`);
+    if (pEl) savedUserPrompts[i] = pEl.value;
+    if (mEl) savedUserMaxOuts[i] = Number(mEl.value);
+  }
+}
+
+function rebuildBatchInputs() {
+  saveCurrentPromptInputs();
+  let n = Number(document.getElementById("batchCount").value || 5);
+  n = Math.max(1, Math.min(200, Math.floor(n)));
+  const area = document.getElementById("batchInputsArea");
+  const singlePills = document.getElementById("singlePresetPills");
+  const runBtn = document.getElementById("batchRunBtn");
+
+  if (n > 10) {
+    singlePills.style.display = "none";
+    runBtn.textContent = `Generate & Run ${n}-Request Workload`;
+    area.innerHTML = `
+      <div class="batch-auto-banner">
+        <b>Auto-Workload Mode Active (${n} requests &gt; 10):</b> Individual prompt boxes are hidden above 10 users.
+        Clicking <b>Generate &amp; Run ${n}-Request Workload</b> automatically generates <b>${n} unique user prompts</b>,
+        mixed arrival times, and varied output budgets (<code>128 / 256 / 512</code> tokens) to demonstrate shared GPU KV contention.
+      </div>`;
+    return;
+  }
+
+  singlePills.style.display = (n === 1) ? "flex" : "none";
+  runBtn.textContent = (n === 1) ? "Generate & Compare KV" : `Run ${n} Concurrent Prompts`;
+
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    const val = savedUserPrompts[i] || DEFAULT_BATCH_PROMPTS[i % DEFAULT_BATCH_PROMPTS.length];
+    const mo = savedUserMaxOuts[i] || 256;
+    rows.push(`
+      <div class="batch-row">
+        <span class="batch-uid"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${PALETTE[i % PALETTE.length]};margin-right:5px"></span>User #${i}</span>
+        <input id="batchPrompt_${i}" type="text" value="${escHtml(val).replace(/"/g, '&quot;')}" />
+        <span class="tool-label">Max Out</span>
+        <select id="batchMaxOut_${i}">
+          <option value="128" ${mo === 128 ? "selected" : ""}>128 tok</option>
+          <option value="256" ${mo === 256 ? "selected" : ""}>256 tok</option>
+          <option value="512" ${mo === 512 ? "selected" : ""}>512 tok</option>
+        </select>
+      </div>`);
+  }
+  area.innerHTML = `<div class="batch-rows">${rows.join("")}</div>`;
+}
+
+function setPromptPreset(text) {
+  const el = document.getElementById("batchPrompt_0");
+  if (el) el.value = text;
+  savedUserPrompts[0] = text;
+  runBatchOrSingle();
+}
+
+function selectPromptToken(pos) {
+  selectedPromptToken = Number(pos);
+  renderPromptCompare();
+}
+
+function stopBatchPlay() {
+  if (batchTimer) { clearInterval(batchTimer); batchTimer = null; }
+  const btn = document.getElementById("batchPlayBtn");
+  if (btn) btn.textContent = "Play Allocation";
+}
+
+function toggleBatchPlay() {
+  if (!batchCompareData) return;
+  if (batchTimer) { stopBatchPlay(); return; }
+  const maxStep = Math.max(batchCompareData.traditional.steps, batchCompareData.paged.steps) - 1;
+  if (batchCurStep >= maxStep) batchCurStep = 0;
+  document.getElementById("batchPlayBtn").textContent = "Pause";
+  batchTimer = setInterval(() => {
+    if (batchCurStep >= maxStep) { stopBatchPlay(); return; }
+    batchCurStep += 1;
+    renderBatchStep();
+  }, 85);
+}
+
+function stepBatchBy(delta) {
+  if (!batchCompareData) return;
+  stopBatchPlay();
+  const maxStep = Math.max(batchCompareData.traditional.steps, batchCompareData.paged.steps) - 1;
+  batchCurStep = Math.max(0, Math.min(maxStep, batchCurStep + delta));
+  renderBatchStep();
+}
+
+function jumpBatchStep(v) {
+  stopBatchPlay();
+  batchCurStep = Number(v);
+  renderBatchStep();
+}
+
+function renderBatchStep() {
+  const d = batchCompareData;
+  if (!d) return;
+  const cap = d.params.capacity;
+  const bs = d.params.block;
+  const maxStep = Math.max(d.traditional.steps, d.paged.steps) - 1;
+  batchCurStep = Math.max(0, Math.min(maxStep, batchCurStep));
+
+  document.getElementById("batchStepSlider").max = maxStep;
+  document.getElementById("batchStepSlider").value = batchCurStep;
+  document.getElementById("batchStepBadge").textContent = `Step ${batchCurStep} / ${maxStep}`;
+
+  const tDone = batchCurStep >= d.traditional.steps;
+  const tF = tDone ? null : d.traditional.frames[batchCurStep];
+  const pDone = batchCurStep >= d.paged.steps;
+  const pF = pDone ? null : d.paged.frames[batchCurStep];
+
+  document.getElementById("btUtil").textContent = tF ? `${(100 * tF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("btWaste").textContent = tF ? (tF.allocated - tF.used) : "0";
+  document.getElementById("btExt").textContent = tF ? `${(100 * tF.external).toFixed(1)}%` : "0%";
+  document.getElementById("btRun").textContent = tF ? `${tF.running} / ${tF.queue}` : "0 / 0";
+
+  document.getElementById("bpUtil").textContent = pF ? `${(100 * pF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("bpWaste").textContent = pF ? (pF.allocated - pF.used) : "0";
+  document.getElementById("bpRun").textContent = pF ? `${pF.running} / ${pF.queue}` : "0 / 0";
+
+  document.getElementById("batchTradCap").innerHTML = tDone
+    ? `<span class="ok-text">Finished in ${d.traditional.steps} steps (avg util ${d.traditional.summary["Utilisation %"]}%)</span>`
+    : `<span class="${tF.blocked ? "warn-text" : ""}">${tF.narrator}</span>`;
+  document.getElementById("batchPagedCap").innerHTML = pDone
+    ? `<span class="ok-text">Finished in ${d.paged.steps} steps (avg util ${d.paged.summary["Utilisation %"]}%)</span>`
+    : `<span class="ok-text">${pF.narrator}</span>`;
+
+  const tRle = tDone ? [0, cap] : d.traditional.maps[batchCurStep];
+  const pRle = pDone ? [0, cap] : d.paged.maps[batchCurStep];
+  drawRuler(document.getElementById("batchTradRuler"), tRle, cap, bs, false);
+  drawRuler(document.getElementById("batchPagedRuler"), pRle, cap, bs, true);
+}
+
+function renderBatchCompare() {
+  const d = batchCompareData;
+  if (!d) return;
+  document.getElementById("singleCompareSection").style.display = "none";
+  document.getElementById("batchCompareSection").style.display = "block";
+
+  document.getElementById("batchModeLabel").textContent = d.mode_label;
+  document.getElementById("batchSubStat").textContent =
+    `Pool: ${d.params.capacity} tok (${d.capacity_mb} MB) · B=${d.params.block} · Traditional Ext.Frag ${d.traditional.summary["External fragmentation %"]}% vs Paged 0.0%`;
+
+  const pSum = d.paged.summary;
+  const tSum = d.traditional.summary;
+  document.getElementById("bcCount").textContent = `${pSum["Completed"]} / ${d.params.n}`;
+  document.getElementById("bcPeakRun").textContent = `${pSum["Running requests (peak)"]} vs ${tSum["Running requests (peak)"]}`;
+  document.getElementById("bcTradMb").textContent = `${d.total_trad_mb.toFixed(1)} MB`;
+  document.getElementById("bcPagedMb").textContent = `${d.total_paged_mb.toFixed(1)} MB (${d.saved_pct}%)`;
+  document.getElementById("bcSteps").textContent = `${d.paged.steps} vs ${d.traditional.steps}`;
+
+  const peakStepPaged = d.paged.frames.reduce((best, f, idx, arr) => f.running > arr[best].running ? idx : best, 0);
+  batchCurStep = Math.min(Math.max(0, peakStepPaged), Math.max(d.traditional.steps, d.paged.steps) - 1);
+  renderBatchStep();
+
+  const container = document.getElementById("batchResultsContainer");
+  if (!d.auto_mode) {
+    document.getElementById("batchResultsTitle").textContent = `Custom Multi-User Prompts (${d.params.n} Concurrent Requests)`;
+    document.getElementById("batchResultsHint").textContent = "Each user prompt, generated output, Wait latency, and interleaved VRAM block list";
+    container.innerHTML = `<div class="user-res-grid">` + d.requests.map((r, idx) => {
+      const col = PALETTE[idx % PALETTE.length];
+      const chips = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+      return `
+        <div class="user-res-card">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+            <b style="color:${col}">User #${r.rid}</b>
+            <span style="font-family:var(--mono);font-size:0.75rem;color:var(--paged)">${r.paged_mb.toFixed(2)} MB vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}% saved)</span>
+          </div>
+          <div style="font-size:0.8rem;color:var(--muted);margin-bottom:5px"><b>Prompt (${r.prompt_len} tok):</b> ${escHtml(r.prompt)}</div>
+          <div style="font-size:0.83rem;color:var(--ink);margin-bottom:7px;line-height:1.45"><b>Output (${r.gen_len} tok):</b> ${escHtml(r.output)}</div>
+          <div style="font-size:0.75rem;color:var(--muted);margin-bottom:5px">Wait steps: Trad <b>${r.trad_wait ?? "-"}</b> vs Paged <b>${r.paged_wait ?? "-"}</b> &middot; Parity: <b style="color:var(--paged)">${r.match ? "100% Match" : "Mismatch"}</b></div>
+          <div>${chips}</div>
+        </div>`;
+    }).join("") + `</div>`;
+  } else {
+    document.getElementById("batchResultsTitle").textContent = `Auto-Generated ${d.params.n}-Request Workload (${d.requests.length} Users)`;
+    document.getElementById("batchResultsHint").textContent = `Generated automatically for N > 10 · Traditional wait avg ${tSum["Waiting steps (avg)"]} vs Paged avg ${pSum["Waiting steps (avg)"]}`;
+    container.innerHTML = `
+      <div class="tbl-scroll">
+        <table class="clean-tbl" style="margin-top:0">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Auto-Generated Prompt</th>
+              <th>Prompt + Out / Max</th>
+              <th>Trad MB</th>
+              <th>Paged MB</th>
+              <th>Saved %</th>
+              <th>Wait (Trad / Paged)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${d.requests.map(r => `
+              <tr>
+                <td class="num"><b>#${r.rid}</b></td>
+                <td style="font-size:0.8rem">${escHtml(r.prompt)}</td>
+                <td class="num">${r.prompt_len}+${r.gen_len} / ${r.max_out}</td>
+                <td class="num" style="color:var(--trad)">${r.trad_mb.toFixed(2)}</td>
+                <td class="num" style="color:var(--paged)">${r.paged_mb.toFixed(2)}</td>
+                <td class="num"><b>${r.saved_pct}%</b></td>
+                <td class="num">${r.trad_wait ?? "-"} / ${r.paged_wait ?? "-"}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+}
+
+let activeStreamCtrl = null;
+
+async function streamNdjson(url, payload, onEvent) {
+  if (activeStreamCtrl) activeStreamCtrl.abort();
+  activeStreamCtrl = new AbortController();
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: activeStreamCtrl.signal,
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} on ${url} — restart 'python dashboard_server.py' and refresh page.`);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+  }
+  const tail = buf.trim();
+  if (tail) onEvent(JSON.parse(tail));
+}
+
+function drawLivePoolStream(rows, cap, bs) {
+  // Lightweight live snapshot on batchPagedRuler & batchTradRuler during token-by-token streaming
+  const pCells = [];
+  for (const r of rows) {
+    const totalNeeded = r.prompt_len + r.gen_len;
+    let rem = totalNeeded;
+    for (const blk of r.blocks) {
+      const fill = Math.min(bs, Math.max(0, rem));
+      const start = blk * bs;
+      while (pCells.length < start + bs) pCells.push(0);
+      for (let i = 0; i < fill; i++) pCells[start + i] = r.rid + 2;
+      for (let i = fill; i < bs; i++) pCells[start + i] = 1;
+      rem -= fill;
+    }
+  }
+  const makeRle = (lenCap, painter) => {
+    const out = [];
+    const arr = new Int32Array(lenCap);
+    painter(arr);
+    let cur = arr[0], cnt = 1;
+    for (let i = 1; i < lenCap; i++) {
+      if (arr[i] === cur) cnt++;
+      else { out.push(cur, cnt); cur = arr[i]; cnt = 1; }
+    }
+    out.push(cur, cnt);
+    return out;
+  };
+  const tRle = makeRle(cap, (arr) => {
+    let pos = 0;
+    for (const r of rows) {
+      const need = r.prompt_len + r.max_out;
+      if (pos + need <= cap) {
+        const used = Math.min(need, r.prompt_len + r.gen_len);
+        arr.fill(r.rid + 2, pos, pos + used);
+        arr.fill(1, pos + used, pos + need);
+        pos += need;
+      }
+    }
+  });
+  const pRle = makeRle(cap, (arr) => {
+    const limit = Math.min(cap, pCells.length);
+    for (let i = 0; i < limit; i++) arr[i] = pCells[i];
+  });
+  drawRuler(document.getElementById("batchTradRuler"), tRle, cap, bs, false);
+  drawRuler(document.getElementById("batchPagedRuler"), pRle, cap, bs, true);
+}
+
+async function runBatchOrSingle() {
+  saveCurrentPromptInputs();
+  stopBatchPlay();
+  let n = Number(document.getElementById("batchCount").value || 5);
+  n = Math.max(1, Math.min(200, Math.floor(n)));
+  document.getElementById("batchCount").value = String(n);
+
+  if (n === 1) {
+    await runPromptCompare();
+    return;
+  }
+
+  const cap = Number(document.getElementById("batchCap").value);
+  const block_size = Number(document.getElementById("batchBlock").value);
+  const btn = document.getElementById("batchRunBtn");
+  btn.disabled = true;
+  btn.textContent = "Streaming...";
+  document.getElementById("singleCompareSection").style.display = "none";
+  document.getElementById("batchCompareSection").style.display = "block";
+  document.getElementById("batchModeLabel").textContent = n > 10
+    ? `Auto-generating ${n} prompts & simulating Traditional vs. Paged resource contention...`
+    : `Connecting live stream for ${n} concurrent prompts...`;
+
+  let liveRows = null;
+  let liveCapMb = 144.0;
+  try {
+    const prompts = savedUserPrompts.slice(0, n);
+    const max_outs = savedUserMaxOuts.slice(0, n);
+    await streamNdjson("/api/batch_stream", { prompts, max_outs, num_requests: n, capacity: cap, block_size, seed: 42 }, (ev) => {
+      if (ev.type === "status") {
+        document.getElementById("batchModeLabel").textContent = ev.message;
+      } else if (ev.type === "init") {
+        liveRows = ev.requests;
+        liveCapMb = ev.capacity_mb;
+        document.getElementById("batchModeLabel").textContent = ev.mode_label;
+        document.getElementById("batchSubStat").textContent = `Live streaming · Pool ${ev.params.capacity} tok (${ev.capacity_mb} MB) · B=${ev.params.block}`;
+        document.getElementById("bcCount").textContent = `0 / ${ev.params.n}`;
+        document.getElementById("bcPeakRun").textContent = `${ev.params.n} streaming`;
+        const initTrad = liveRows.reduce((s, r) => s + r.trad_mb, 0);
+        const initPaged = liveRows.reduce((s, r) => s + r.paged_mb, 0);
+        document.getElementById("bcTradMb").textContent = `${initTrad.toFixed(1)} MB`;
+        document.getElementById("bcPagedMb").textContent = `${initPaged.toFixed(1)} MB`;
+        document.getElementById("bcSteps").textContent = `streaming...`;
+        document.getElementById("batchResultsTitle").textContent = `Live Multi-User Stream (${ev.params.n} Concurrent Requests)`;
+        document.getElementById("batchResultsContainer").innerHTML = `<div class="user-res-grid">` + liveRows.map((r, idx) => {
+          const col = PALETTE[idx % PALETTE.length];
+          const chips = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+          return `
+            <div class="user-res-card">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+                <b style="color:${col}">User #${r.rid}</b>
+                <span id="uStat_${r.rid}" style="font-family:var(--mono);font-size:0.75rem;color:var(--paged)">${r.paged_mb.toFixed(2)} vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}%)</span>
+              </div>
+              <div style="font-size:0.8rem;color:var(--muted);margin-bottom:5px"><b>Prompt (${r.prompt_len} tok):</b> ${escHtml(r.prompt)}</div>
+              <div style="font-size:0.83rem;color:var(--ink);margin-bottom:7px;line-height:1.45"><b>Output (<span id="uGen_${r.rid}">0</span> tok):</b> <span id="uOut_${r.rid}"></span><span id="uCur_${r.rid}" class="stream-cur"></span></div>
+              <div id="uBlks_${r.rid}">${chips}</div>
+            </div>`;
+        }).join("") + `</div>`;
+        drawLivePoolStream(liveRows, cap, block_size);
+      } else if (ev.type === "batch_token" && liveRows) {
+        liveRows[ev.rid] = ev.row;
+        const r = ev.row;
+        const col = PALETTE[ev.rid % PALETTE.length];
+        const outEl = document.getElementById(`uOut_${r.rid}`);
+        const genEl = document.getElementById(`uGen_${r.rid}`);
+        const statEl = document.getElementById(`uStat_${r.rid}`);
+        const blksEl = document.getElementById(`uBlks_${r.rid}`);
+        if (outEl) outEl.textContent = r.output;
+        if (genEl) genEl.textContent = String(r.gen_len);
+        if (statEl) statEl.textContent = `${r.paged_mb.toFixed(2)} vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}%)`;
+        if (blksEl) blksEl.innerHTML = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+        document.getElementById("bcTradMb").textContent = `${ev.total_trad_mb.toFixed(1)} MB`;
+        document.getElementById("bcPagedMb").textContent = `${ev.total_paged_mb.toFixed(1)} MB (${ev.saved_pct}%)`;
+        const usedTot = liveRows.reduce((s, row) => s + row.prompt_len + row.gen_len, 0);
+        const allocTot = liveRows.reduce((s, row) => s + row.paged_tokens, 0);
+        document.getElementById("bpUtil").textContent = `${(100 * Math.min(cap, usedTot) / cap).toFixed(1)}%`;
+        document.getElementById("bpWaste").textContent = String(Math.max(0, allocTot - usedTot));
+        document.getElementById("bpRun").textContent = `${liveRows.length} / 0`;
+        drawLivePoolStream(liveRows, cap, block_size);
+      } else if (ev.type === "done") {
+        batchCompareData = ev.result;
+        renderBatchCompare();
+      }
+    });
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      document.getElementById("batchModeLabel").textContent = `Stream error: ${err}`;
+    }
+  } finally {
+    btn.disabled = false;
+    rebuildBatchInputs();
+  }
+}
+
+function drawPromptCompareRuler(d) {
+  const canvas = document.getElementById("promptRulerCanvas");
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 900;
+  const cssH = 112;
+  if (canvas.width !== Math.round(cssW * dpr)) canvas.width = Math.round(cssW * dpr);
+  if (canvas.height !== Math.round(cssH * dpr)) canvas.height = Math.round(cssH * dpr);
+
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const total = Math.max(1, d.trad_reserved_tokens);
+  const padL = 14, padR = 14, barX = padL, barW = cssW - padL - padR, barH = 26;
+  const xOf = (toks) => barX + (toks / total) * barW;
+
+  const drawRow = (y, label, rightTxt, allocToks, isPaged) => {
+    ctx.fillStyle = "#181a1f";
+    ctx.font = "600 12px var(--sans), sans-serif";
+    ctx.fillText(label, barX, y - 6);
+    ctx.fillStyle = isPaged ? "#0f766e" : "#b91c1c";
+    ctx.font = "600 11.5px var(--mono), monospace";
+    const m = ctx.measureText(rightTxt);
+    ctx.fillText(rightTxt, barX + barW - m.width, y - 6);
+
+    ctx.fillStyle = isPaged ? "#ecfdf5" : "#f3f4f6";
+    ctx.fillRect(barX, y, barW, barH);
+    ctx.strokeStyle = isPaged ? "#99f6e4" : "#d1d5db";
+    ctx.strokeRect(barX, y, barW, barH);
+
+    const pW = (d.prompt_len / total) * barW;
+    const gW = (d.gen_len / total) * barW;
+    ctx.fillStyle = "#2b5b84";
+    ctx.fillRect(barX, y, pW, barH);
+    ctx.fillStyle = "#0f766e";
+    ctx.fillRect(barX + pW, y, gW, barH);
+
+    const wasteStart = barX + pW + gW;
+    const allocEnd = xOf(allocToks);
+    const wW = Math.max(0, allocEnd - wasteStart);
+    if (wW > 0.5) {
+      ctx.fillStyle = "#e5e7eb";
+      ctx.fillRect(wasteStart, y, wW, barH);
+      ctx.strokeStyle = isPaged ? "#94a3b8" : "#f87171";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = wasteStart; x < wasteStart + wW; x += 6) {
+        ctx.moveTo(x, y + barH);
+        ctx.lineTo(Math.min(wasteStart + wW, x + 6), y);
+      }
+      ctx.stroke();
+    }
+
+    if (isPaged && total - allocToks > 0) {
+      ctx.fillStyle = "#0f766e";
+      ctx.font = "500 11px var(--sans), sans-serif";
+      const freedTxt = `Freed ${total - allocToks} tok slots (${d.saved_mb.toFixed(2)} MB reclaimed for other users)`;
+      if (barX + barW - allocEnd > 230) {
+        ctx.fillText(freedTxt, allocEnd + 10, y + 17);
+      }
+    }
+  };
+
+  drawRow(22, "Traditional Contiguous Reservation (prompt + max_out)",
+    `${d.trad_mb.toFixed(2)} MB locked (${d.trad_wasted_tokens} tok wasted)`, d.trad_reserved_tokens, false);
+  drawRow(74, `Paged Block Allocation (B = ${d.block_size}, ${d.blocks.length} blocks)`,
+    `${d.paged_mb.toFixed(2)} MB used (${d.saved_pct}% saved)`, d.paged_allocated_tokens, true);
+}
+
+function renderPromptCompare(isStreaming = false) {
+  const d = promptCompareData;
+  if (!d) return;
+
+  document.getElementById("batchCompareSection").style.display = "none";
+  document.getElementById("singleCompareSection").style.display = "block";
+  document.getElementById("promptCompareBody").style.display = "block";
+  document.getElementById("promptModeBadge").textContent = d.mode_label;
+  document.getElementById("promptParityBadge").textContent =
+    `${d.exact_match ? "100% Exact Match (Traditional == Paged)" : "Mismatch"} · Trad ${d.trad_ms} ms / Paged ${d.paged_ms} ms`;
+
+  const outEl = document.getElementById("promptOutText");
+  outEl.innerHTML = escHtml(d.output_text || "") + (isStreaming ? '<span class="stream-cur"></span>' : (d.output_text ? "" : "(generating...)"));
+
+  document.getElementById("pcUsed").textContent = `${d.prompt_len} + ${d.gen_len} = ${d.used_tokens} tok`;
+  document.getElementById("pcTrad").textContent = `${d.trad_mb.toFixed(2)} MB (${d.trad_reserved_tokens} tok)`;
+  document.getElementById("pcPaged").textContent = `${d.paged_mb.toFixed(2)} MB (${d.paged_allocated_tokens} tok)`;
+  document.getElementById("pcSaved").textContent = `${d.saved_pct}% (${d.saved_mb.toFixed(2)} MB)`;
+  document.getElementById("pcConc").textContent = `${d.per_gb_paged} vs ${d.per_gb_trad} (${d.conc_boost}x)`;
+
+  document.getElementById("pcBlkTitle").textContent = `B = ${d.block_size}, ${d.blocks.length} blocks × ${d.kb_per_token.toFixed(0)} KB/tok`;
+
+  const bs = d.block_size;
+  const gridHtml = d.blocks.map((physBlk, blkIdx) => {
+    const slots = [];
+    for (let off = 0; off < bs; off++) {
+      const pos = blkIdx * bs + off;
+      let cls = "tail";
+      let title = `Unused tail slot in Blk ${physBlk}`;
+      if (pos < d.prompt_len) {
+        cls = "prompt";
+        title = `Token p=${pos} (Prompt) · Blk ${physBlk}[${off}]`;
+      } else if (pos < d.used_tokens) {
+        cls = "gen";
+        title = `Token p=${pos} (Generated) · Blk ${physBlk}[${off}]`;
+      }
+      if (selectedPromptToken === pos) cls += " sel";
+      const clickAttr = pos < d.used_tokens ? `onclick="selectPromptToken(${pos})"` : "";
+      slots.push(`<span class="kv-slot ${cls}" title="${title}" ${clickAttr}></span>`);
+    }
+    return `<div class="kv-blk-box"><div class="blk-hdr">Blk ${physBlk}</div><div class="kv-slot-row">${slots.join("")}</div></div>`;
+  }).join("");
+  document.getElementById("pcBlockGrid").innerHTML = gridHtml;
+
+  const chipsHtml = d.tokens.map(t => {
+    const selCls = selectedPromptToken === t.pos ? "sel" : "";
+    const safeTxt = escHtml(t.text).replace(/\n/g, "\\n");
+    return `<button class="tok-chip ${t.kind} ${selCls}" onclick="selectPromptToken(${t.pos})">${safeTxt}</button>`;
+  }).join("");
+  document.getElementById("pcTokenChips").innerHTML = chipsHtml;
+
+  if (selectedPromptToken !== null && d.tokens[selectedPromptToken]) {
+    const tk = d.tokens[selectedPromptToken];
+    const tradEnd = d.trad_reserved_tokens - 1;
+    document.getElementById("pcTokenDetail").innerHTML =
+      `<b>Token p=${tk.pos}</b> ("${escHtml(tk.text).replace(/\n/g, "\\n")}", ${tk.kind === "prompt" ? "Prompt" : "Generated"}) &mdash; ` +
+      `Paged: <code>tables[0][${tk.pos} // ${bs}] * ${bs} + (${tk.pos} mod ${bs}) = Blk ${tk.phys_blk} * ${bs} + ${tk.offset} = <b>Slot ${tk.slot}</b></code> ` +
+      `(while Traditional holds slots 0..${tradEnd} locked upfront)`;
+  } else {
+    document.getElementById("pcTokenDetail").textContent =
+      "Click any prompt or reply token chip above (or block cell on the left) to inspect its exact physical slot.";
+  }
+
+  drawPromptCompareRuler(d);
+}
+
+async function runPromptCompare() {
+  saveCurrentPromptInputs();
+  const prompt = savedUserPrompts[0] || DEFAULT_BATCH_PROMPTS[0];
+  const max_out = savedUserMaxOuts[0] || 256;
+  const block_size = Number(document.getElementById("batchBlock").value);
+  const btn = document.getElementById("batchRunBtn");
+  btn.disabled = true;
+  btn.textContent = "Streaming...";
+  document.getElementById("batchCompareSection").style.display = "none";
+  document.getElementById("singleCompareSection").style.display = "block";
+  document.getElementById("promptModeBadge").textContent = "Connecting live stream...";
+  document.getElementById("promptParityBadge").textContent = "";
+  document.getElementById("promptOutText").innerHTML = '<span class="stream-cur"></span>';
+
+  try {
+    await streamNdjson("/api/prompt_stream", { prompt, max_out, block_size, max_new: max_out }, (ev) => {
+      if (ev.type === "status") {
+        document.getElementById("promptModeBadge").textContent = ev.message;
+      } else if (ev.type === "init" || ev.type === "token") {
+        promptCompareData = ev.result;
+        selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
+        renderPromptCompare(true);
+      } else if (ev.type === "done") {
+        promptCompareData = ev.result;
+        selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
+        renderPromptCompare(false);
+      }
+    });
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      document.getElementById("promptModeBadge").textContent = `Stream error: ${err}`;
+    }
+  } finally {
+    btn.disabled = false;
+    rebuildBatchInputs();
+  }
+}
+
+rebuildBatchInputs();
+
+if (window.__BOOT__) {
+  applyEnv(window.__BOOT__.env);
+  applySim(window.__BOOT__.sim, window.__BOOT__.ui);
+  applyGpuPayload(window.__BOOT__.gpu);
+  if (window.__BOOT__.ui.view && window.__BOOT__.ui.view !== "both") {
+    const btn = document.querySelector(`.seg-btn[onclick*="'${window.__BOOT__.ui.view}'"]`);
+    if (btn) setViewMode(window.__BOOT__.ui.view, btn);
+  }
+  if (window.__BOOT__.ui.tab && window.__BOOT__.ui.tab !== "sim") {
+    const btn = document.querySelector(`.tab-btn[onclick*="'${window.__BOOT__.ui.tab}'"]`);
+    if (btn) switchTab(window.__BOOT__.ui.tab, btn);
+  }
+} else {
+  loadEnv();
+  loadSim();
+  runGpuDemo("benchmark");
+}
+</script>
+</body>
+</html>
